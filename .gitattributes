@@ -1,0 +1,8 @@
+* text=auto
+gachi-studio text eol=lf
+*.cmd text eol=crlf
+*.mp3 binary
+*.ogg binary
+*.wav binary
+*.png binary
+*.gachi binary

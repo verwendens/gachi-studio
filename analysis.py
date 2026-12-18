@@ -323,6 +323,37 @@ def _vocal_band_ratio(stereo_chunk):
     return float(np.sum(spec[mask]) / total)
 
 
+def detect_sections(asset, top_db=42.0, min_gap_sec=0.7):
+    """Detect modular sections/variations separated by pauses (common in game OSTs)."""
+    import librosa
+    mono = _to_mono(asset.data)
+    intervals = librosa.effects.split(mono, top_db=top_db, frame_length=4096, hop_length=1024)
+    merged = []
+    for s0, s1 in intervals:
+        if merged and (s0 - merged[-1][1]) / RATE < min_gap_sec:
+            merged[-1][1] = int(s1)
+        else:
+            merged.append([int(s0), int(s1)])
+    sections = []
+    w = max(1, int(0.005 * RATE))
+    for i, (s0, s1) in enumerate(merged):
+        seg = mono[s0:min(len(mono), s0 + int(2.0 * RATE))]
+        rms = np.array([math.sqrt(float(np.mean(seg[j:j + w] ** 2))) for j in range(0, max(1, len(seg) - w), w)])
+        thr = max(0.015, 0.12 * float(np.max(rms))) if len(rms) else 0.015
+        hits = np.flatnonzero(rms >= thr)
+        origin = (s0 + (int(hits[0]) * w if len(hits) else 0)) / RATE
+        end_sec = s1 / RATE
+        gap_before = round(origin - (merged[i - 1][1] / RATE), 3) if i > 0 else 0.0
+        sections.append({
+            'index': i + 1,
+            'origin': round(origin, 3),
+            'end': round(end_sec, 3),
+            'duration': round(max(0.0, end_sec - origin), 3),
+            'gap_before': gap_before,
+        })
+    return sections
+
+
 def analyze_track(asset_or_path, extract_melody=True, bpm_hint=None, max_notes=256):
     """Deep rhythmic, structural, harmonic, and melodic analysis of a song/sample."""
     import librosa
@@ -400,6 +431,7 @@ def analyze_track(asset_or_path, extract_melody=True, bpm_hint=None, max_notes=2
             })
 
     melody = _extract_melody_notes(y, sr, bpm, beat_offset, max_notes=max_notes) if extract_melody else []
+    sections = detect_sections(asset)
 
     return {
         'name': asset.name,
@@ -419,6 +451,7 @@ def analyze_track(asset_or_path, extract_melody=True, bpm_hint=None, max_notes=2
             'onsets': onset_times[:256],
         },
         'key': key_info,
+        'sections': sections,
         'bars': bars,
         'section_changes': section_changes,
         'melody_notes': melody,
@@ -426,7 +459,7 @@ def analyze_track(asset_or_path, extract_melody=True, bpm_hint=None, max_notes=2
 
 
 def mix_diagnostics(project, start_sec=0.0, end_sec=None):
-    """Render project slice and compute loudness/clipping diagnostics."""
+    """Render project slice and compute loudness, percentile, and hotspot peak diagnostics."""
     data = project.render_array(start_sec, end_sec)
     if not len(data):
         return {'duration': 0.0, 'peak_db': -120.0, 'rms_db': -120.0, 'clipped_samples': 0, 'clip_count': len(project.clips)}
@@ -435,15 +468,43 @@ def mix_diagnostics(project, start_sec=0.0, end_sec=None):
     peak_idx = int(np.argmax(np.max(abs_data, axis=1)))
     clipped = int(np.sum(abs_data >= 0.999))
     p_db = db(peak)
+    pcts = {
+        'p99': round(db(float(np.percentile(abs_data, 99.0))), 2),
+        'p99_9': round(db(float(np.percentile(abs_data, 99.9))), 2),
+        'p99_99': round(db(float(np.percentile(abs_data, 99.99))), 2),
+        'p100': round(p_db, 2),
+    }
+    # Top 5 hottest 1-second windows so mastering bottlenecks are immediately obvious
+    n_secs = max(1, int(math.ceil(len(data) / RATE)))
+    sec_peaks = []
+    for s in range(n_secs):
+        w = abs_data[s * RATE:min(len(abs_data), (s + 1) * RATE)]
+        if len(w):
+            sec_peaks.append((float(np.max(w)), start_sec + s))
+    sec_peaks.sort(reverse=True)
+    top_peaks = []
+    for pk_val, sec_t in sec_peaks[:5]:
+        active = [
+            f'{c.asset}({c.gain:+.1f}dB)'
+            for c in project.clips
+            if c.start <= sec_t + 1.0 and (c.start + c.duration) >= sec_t
+        ]
+        top_peaks.append({
+            'time': round(sec_t, 2),
+            'peak_db': round(db(pk_val), 2),
+            'clips': active[:5],
+        })
     return {
         'duration': round(len(data) / RATE, 3),
         'clip_count': len(project.clips),
         'peak_linear': round(peak, 4),
         'peak_db': round(p_db, 2),
         'rms_db': round(rms_db(data), 2),
+        'percentiles_db': pcts,
         'clipped_samples': clipped,
         'clipped_ratio': round(clipped / data.size, 6),
         'loudest_time': round(start_sec + peak_idx / RATE, 3),
         'headroom_db': round(-p_db, 2),
+        'top_peaks': top_peaks,
         'warning': 'КЛИППИНГ! Снизьте громкость музыки или клипов.' if clipped > 10 else None,
     }

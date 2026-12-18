@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+import hashlib
 import json
 import math
 import os
@@ -19,6 +20,7 @@ RATE = 44_100
 FADE = round(RATE * .008)
 _REPO_ROOT = Path(__file__).resolve().parent
 _TOOLS_DIR = _REPO_ROOT / 'tools'
+_RB_CACHE_DIR = _REPO_ROOT / 'cache' / 'rb'
 
 
 @lru_cache(maxsize=1)
@@ -184,14 +186,34 @@ class Project:
             return source
         key = (clip.asset, frames(clip.trim_in), frames(clip.trim_out), target, clip.pitch)
         if key not in self.cache:
-            with TemporaryDirectory() as work:
-                inp, out = Path(work) / 'in.wav', Path(work) / 'out.wav'
-                write_wav(inp, source)
-                run([find_rubberband(), '-q', '-3', '-D', str(target / RATE),
-                     '-p', str(clip.pitch), str(inp), str(out)])
-                result = decode(out)[:target]
-            if len(result) < target:
-                result = np.pad(result, ((0, target - len(result)), (0, 0)))
+            rb_hash = hashlib.sha256(
+                source.tobytes() + f':{target}:{clip.pitch:.4f}'.encode('ascii')
+            ).hexdigest()[:16]
+            disk_path = _RB_CACHE_DIR / f'{rb_hash}.npy'
+            result = None
+            if disk_path.is_file():
+                try:
+                    cached = np.load(disk_path, allow_pickle=False)
+                    if cached.shape == (target, 2):
+                        result = cached
+                except Exception:
+                    result = None
+            if result is None:
+                with TemporaryDirectory() as work:
+                    inp, out = Path(work) / 'in.wav', Path(work) / 'out.wav'
+                    write_wav(inp, source)
+                    run([find_rubberband(), '-q', '-3', '-D', str(target / RATE),
+                         '-p', str(clip.pitch), str(inp), str(out)])
+                    result = decode(out)[:target]
+                if len(result) < target:
+                    result = np.pad(result, ((0, target - len(result)), (0, 0)))
+                try:
+                    _RB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    with atomic_path(disk_path) as tmp:
+                        with tmp.open('wb') as f:
+                            np.save(f, result, allow_pickle=False)
+                except OSError:
+                    pass
             if len(self.cache) >= 512:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[key] = result

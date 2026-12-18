@@ -100,6 +100,7 @@ def cmd_analyze(args):
             'bpm': result['rhythm']['bpm'],
             'beat_offset': result['rhythm']['beat_offset'],
             'key': result['key'],
+            'sections': len(result['sections']),
             'bars': len(result['bars']),
             'section_changes': result['section_changes'],
             'melody_note_count': len(result['melody_notes']),
@@ -113,6 +114,7 @@ def cmd_analyze(args):
 def cmd_slice_sample(args):
     import librosa
     from analysis import analyze_sample
+    from fx import apply_fade
 
     asset = Asset.load(args.audio)
     out_dir = Path(args.out_dir)
@@ -137,7 +139,7 @@ def cmd_slice_sample(args):
         f0, f1 = max(0, frames(t0)), min(len(asset.data), frames(t1))
         if f1 <= f0:
             continue
-        seg = asset.data[f0:f1]
+        seg = apply_fade(asset.data[f0:f1], in_ms=args.fade_in, out_ms=args.fade_out)
         out_path = out_dir / f'{prefix}_{idx:02d}.wav'
         write_wav(out_path, seg)
         info = analyze_sample(Asset(out_path.stem, seg), key=out_path.stem)
@@ -150,6 +152,54 @@ def cmd_slice_sample(args):
             'note': info['pitch']['note'],
         })
     print(json.dumps({'source': str(Path(args.audio).resolve()), 'slices': created}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_highlight(args):
+    """Export a smoothly faded, peak-normalized shareable highlight from WAV/OGG/GACHI."""
+    import numpy as np
+    from tempfile import TemporaryDirectory
+    from analysis import peak_db, rms_db
+    from audio import encode_wav
+    from fx import apply_fade
+
+    src_path = Path(args.source)
+    t0, t1 = _parse_slice(args.slice)
+    if src_path.suffix.lower() == '.gachi':
+        data = Project.load(src_path).render_array(t0, t1)
+    else:
+        asset = Asset.load(src_path)
+        f0 = max(0, frames(t0))
+        f1 = len(asset.data) if t1 is None else min(len(asset.data), frames(t1))
+        data = asset.data[f0:f1].copy()
+
+    if not len(data):
+        raise ValueError('Выбранный фрагмент пуст')
+    data = apply_fade(data, in_ms=args.fade_in * 1000.0, out_ms=args.fade_out * 1000.0)
+    if args.peak_db is not None:
+        pk = float(np.max(np.abs(data)))
+        if pk > 1e-6:
+            target_lin = 10.0 ** (float(args.peak_db) / 20.0)
+            data = data * min(4.0, target_lin / pk)
+
+    outputs = []
+    with TemporaryDirectory() as work:
+        tmp_wav = Path(work) / 'highlight.wav'
+        write_wav(tmp_wav, data)
+        for target in args.out:
+            out_p = Path(target)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            encode_wav(tmp_wav, out_p, bitrate=args.bitrate)
+            outputs.append(str(out_p.resolve()))
+
+    print(json.dumps({
+        'source': str(src_path.resolve()),
+        'slice': [t0, t1],
+        'duration': round(len(data) / RATE, 3),
+        'peak_db': round(peak_db(data), 2),
+        'rms_db': round(rms_db(data), 2),
+        'outputs': outputs,
+    }, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -320,7 +370,19 @@ def build_parser():
     p_sl.add_argument('--ranges', help='Диапазоны в секундах: 0.0:0.4,0.5:1.1')
     p_sl.add_argument('--top-db', type=float, default=26.0, help='Порог тишины (дБ) для автонарезки')
     p_sl.add_argument('--min-dur', type=float, default=0.08, help='Минимальная длина фрагмента (с)')
+    p_sl.add_argument('--fade-in', type=float, default=6.0, help='Косинусный fade-in на каждый фрагмент (мс)')
+    p_sl.add_argument('--fade-out', type=float, default=40.0, help='Косинусный fade-out на каждый фрагмент (мс)')
     p_sl.set_defaults(func=cmd_slice_sample)
+
+    p_hl = sub.add_parser('highlight', help='Вырезать и нормализовать хайлайт (.mp3/.ogg/.wav) для шеринга')
+    p_hl.add_argument('source', help='Исходный аудиофайл или проект .gachi')
+    p_hl.add_argument('--slice', required=True, help='Окно START:END (сек)')
+    p_hl.add_argument('--out', action='append', required=True, help='Выходной файл (можно указать несколько раз)')
+    p_hl.add_argument('--fade-in', type=float, default=0.08, help='Плавный вход (с)')
+    p_hl.add_argument('--fade-out', type=float, default=0.40, help='Плавный выход (с)')
+    p_hl.add_argument('--peak-db', type=float, default=-0.8, help='Целевой пик нормализации (дБFS)')
+    p_hl.add_argument('--bitrate', default='192k', help='Битрейт для MP3/Opus/M4A')
+    p_hl.set_defaults(func=cmd_highlight)
 
     p_st = sub.add_parser('stem', help='Выделить минус (кэшируется)')
     p_st.add_argument('audio', help='Исходный трек')

@@ -12,10 +12,11 @@
 
 * `doctor` — проверка Python-модулей, `ffmpeg` и `rubberband`.
 * `bank [--dir DIR] [--file FILE] [--json OUT]` — анализ всех фраз в банке: длительность, точные границы без тишины (`active_start`/`active_end`), субсегменты/слоги, громкость (RMS/Peak), базовая нота и лучший тональный участок (`best_tonal_slice`) для мелодического питч-шифта.
-* `analyze <audio> [--json OUT] [--bpm-hint N] [--no-melody]` — анализ трека: BPM, биты, `beat_offset`, стереоширина (`fast_stem_viable`), тональность, энергия по тактам, переходы между частями и извлечённые ноты мелодии.
-* `slice-sample <audio> --out-dir DIR [--ranges 0.1:0.4,0.5:1.0]` — нарезка длинной записи на отдельные сэмплы (по тишине или вручную).
-* `stem <audio> --method fast|neural --out stem.wav` — выделение минуса с кэшированием на диск.
-* `build <remix.json> [--out-gachi out.gachi] [--out-wav out.wav] [--out-ogg out.ogg] [--timeline out.png] [--slice 10:25] [--verify-roundtrip]` — сборка ремикса из декларативного JSON-файла, рендер аудио/проекта/таймлайна и отчёт по пикам и клиппингу.
+* `analyze <audio> [--json OUT] [--bpm-hint N] [--no-melody]` — анализ трека: BPM, биты, `beat_offset`, стереоширина (`fast_stem_viable`), тональность, модульные секции (`sections` с точными `origin`), энергия по тактам, переходы и извлечённые ноты мелодии.
+* `slice-sample <audio> --out-dir DIR [--ranges 0.1:0.4,0.5:1.0] [--fade-in 6] [--fade-out 40]` — нарезка длинной записи на отдельные сэмплы с плавными косинусными фейдами.
+* `stem <audio> --method fast|neural --out stem.wav` — выделение минуса с кэшированием на диск (`cache/stems/`).
+* `build <remix.json> [--out-gachi out.gachi] [--out-wav out.wav] [--out-ogg out.ogg] [--timeline out.png] [--slice 10:25] [--verify-roundtrip]` — сборка ремикса из декларативного JSON-файла (с дисковым кэшем Rubber Band `cache/rb/` и FX `cache/fx/`), рендер аудио/проекта/таймлайна и диагностика микса (перцентили громкости `percentiles_db`, топ-5 самых громких секунд `top_peaks`, клиппинг).
+* `highlight <audio_or_gachi> --slice START:END --out out.mp3 [--out out.ogg] [--fade-in 0.08] [--fade-out 0.40] [--peak-db -0.8]` — быстрая нарезка и нормализация фрагмента для шеринга.
 * `inspect-project <file.gachi> [--timeline out.png] [--out-audio out.wav]` — инспекция, визуализация или экспорт существующего проекта `.gachi`.
 * `demo [--out-dir out/demo]` — самопроверка движка на встроенном демопроекте.
 

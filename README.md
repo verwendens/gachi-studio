@@ -48,3 +48,12 @@ sudo pacman -S --needed python gtk4 libadwaita python-gobject python-cairo pytho
 | Экспорт WAV | Ctrl+E |
 | Дублировать / удалить фразу | Ctrl+D / Delete |
 | Отменить / повторить | Ctrl+Z / Ctrl+Shift+Z |
+
+## Windows и Headless CLI (агентский конвейер)
+
+Движок и формат `.gachi` (v1) работают кроссплатформенно, включая Windows, без GTK 4 через CLI и декларативный JSON-аранжировщик с DSP-эффектами (`reverb`, `delay`, `filter`, `drive`, `compress`, `pan`, `preverb`, `riser`) и дисковым кэшированием Rubber Band / FX / стемов.
+
+* Установка Python-зависимостей: `python -m venv .venv` и `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` (бинарник `ffmpeg` ставится через `imageio-ffmpeg`, `rubberband.exe` кладётся в `tools/rubberband/`).
+* Проверка окружения: `.\gachi-cli.cmd doctor`
+* Полное руководство по CLI и формату аранжировок: [AGENT_CLI.md](AGENT_CLI.md)
+* Текущее состояние проекта, результаты и превентивные заметки: [PROJECT_STATE.md](PROJECT_STATE.md)

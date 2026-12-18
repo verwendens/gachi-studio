@@ -8,12 +8,14 @@ import re
 import numpy as np
 
 from analysis import analyze_sample, mix_diagnostics, note_to_midi, peak_db, rms_db
-from audio import Asset, Clip, Project, RATE, frames
+from audio import Asset, Clip, Project, RATE, atomic_path, frames
 from fx import apply_fx_chain
 from pack import SOUNDS, stock
 from separation import cached_stem
 
 MEDIA_EXTS = {'.wav', '.mp3', '.flac', '.ogg', '.opus', '.m4a', '.aac', '.aiff', '.wma'}
+_FX_CACHE_DIR = Path(__file__).resolve().parent / 'cache' / 'fx'
+_FX_CACHE_VERSION = 1
 
 
 def _slug(text):
@@ -40,8 +42,14 @@ class _SampleIndex:
         self.base_notes = dict(base_notes or {})
         self.aliases = {}
         self._analysis = {}
+        self._asset_digests = {}
         self._fx_pre_offset = {}
         self.rebuild_aliases()
+
+    def asset_digest(self, key):
+        if key not in self._asset_digests:
+            self._asset_digests[key] = hashlib.sha256(self.project.bank[key].data.tobytes()).hexdigest()[:16]
+        return self._asset_digests[key]
 
     def rebuild_aliases(self):
         self.aliases.clear()
@@ -197,13 +205,36 @@ def _make_clip(project, index, spec, bpm, beat_offset):
             gain=0.0,
             pitch=pitch,
         )
-        fx_sig = json.dumps([key, frames(pre_clip.trim_in), frames(pre_clip.trim_out),
-                             frames(pre_clip.duration), pre_clip.pitch, round(bpm, 3), fx_chain], sort_keys=True)
-        fx_hash = hashlib.sha256(fx_sig.encode('utf-8')).hexdigest()[:12]
+        fx_sig = json.dumps([
+            _FX_CACHE_VERSION, key, index.asset_digest(key),
+            frames(pre_clip.trim_in), frames(pre_clip.trim_out),
+            frames(pre_clip.duration), pre_clip.pitch, round(bpm, 3), fx_chain,
+        ], sort_keys=True)
+        fx_hash = hashlib.sha256(fx_sig.encode('utf-8')).hexdigest()[:14]
         fx_key = f'{key}__fx_{fx_hash}'
         if fx_key not in project.bank:
-            rendered = project.render_clip(pre_clip)
-            processed, pre_offset = apply_fx_chain(rendered, fx_chain, bpm=bpm)
+            cached_npy = _FX_CACHE_DIR / f'{fx_hash}.npy'
+            cached_meta = _FX_CACHE_DIR / f'{fx_hash}.json'
+            if cached_npy.is_file() and cached_meta.is_file():
+                try:
+                    processed = np.load(cached_npy, allow_pickle=False)
+                    meta = json.loads(cached_meta.read_text(encoding='utf-8'))
+                    pre_offset = float(meta.get('pre_offset', 0.0))
+                except Exception:
+                    processed = None
+            else:
+                processed = None
+            if processed is None:
+                rendered = project.render_clip(pre_clip)
+                processed, pre_offset = apply_fx_chain(rendered, fx_chain, bpm=bpm)
+                try:
+                    _FX_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    with atomic_path(cached_npy) as tmp:
+                        with tmp.open('wb') as f:
+                            np.save(f, processed, allow_pickle=False)
+                    cached_meta.write_text(json.dumps({'pre_offset': pre_offset}), encoding='utf-8')
+                except OSError:
+                    pass
             project.bank[fx_key] = Asset(f'{asset.name} [FX]', processed)
             index._fx_pre_offset[fx_key] = pre_offset
         fx_asset = project.bank[fx_key]

@@ -109,6 +109,7 @@ class TestGachiStudioToolkit(unittest.TestCase):
             self.assertTrue(info['stereo']['fast_stem_viable'])
             self.assertTrue(55.0 <= info['rhythm']['bpm'] <= 245.0)
             self.assertGreater(len(info['bars']), 3)
+            self.assertGreaterEqual(len(info['sections']), 1)
 
             asset = Asset.load(song_ogg)
             stem1 = cached_stem(asset, method='fast', cache_root=work / 'stem_cache')
@@ -232,6 +233,9 @@ class TestGachiStudioToolkit(unittest.TestCase):
             diag = mix_diagnostics(reloaded)
             self.assertLessEqual(diag['clipped_samples'], 10)
             self.assertLessEqual(diag['peak_db'], -0.5)
+            self.assertIn('percentiles_db', diag)
+            self.assertIn('top_peaks', diag)
+            self.assertGreaterEqual(len(diag['top_peaks']), 1)
 
             reloaded.export_audio(ogg_out)
             render_timeline_png(reloaded, png_out)
