@@ -1,5 +1,21 @@
 # Gachi Studio
 
+> **Форк [`zalimannard/gachi-studio`](https://github.com/zalimannard/gachi-studio)** с поддержкой **Windows**, **headless CLI** для автоматизации и ИИ-агентов, модулем **аудиоанализа**, **декларативным JSON-аранжировщиком**, **студийными DSP-эффектами** и **дисковым кэшированием** — при сохранении **100% совместимости** с оригинальным GNOME-редактором и форматом проектов `.gachi` (v1).
+
+### Что добавлено в форке
+
+* **Windows и кроссплатформенный headless CLI (`cli.py`, `gachi-cli.cmd`):** полный цикл сборки, анализа, рендера (`WAV`/`OGG`/`MP3`/`FLAC`/`Opus`), нарезки хайлайтов и визуализации таймлайна в PNG без GTK 4.
+* **Аудиоанализ (`analysis.py`):** определение BPM, сетки битов, тональности, модульных секций (`detect_sections`), мелодии (`pyin`), активных границ/слогов/базовой ноты сэмплов и диагностика микса (RMS/Peak, `percentiles_db`, `top_peaks`, клиппинг).
+* **Декларативный JSON-аранжировщик (`arranger.py`):** сборка `.gachi` v1 из JSON — клипы, секционные `origin`, ритмические паттерны (`g`/`x`/`X`, `gain_ramp`, `pitch_ramp`, `lp_ramp`, `pan_pattern`), многоступенчатые разгоны (`buildups`), мелодические линии (`melodies`), цепочки (`chains`) и `auto_headroom_db`.
+* **Студийные DSP-эффекты (`fx.py`):** чистый NumPy/SciPy-тракт — `reverb`, темпо-синхронный ping-pong `delay`, `filter`/`sweep`, `drive`, `compress`, `pan`/`width`, `preverb`, непрерывный питч-райзер `riser`, `reverse`, `fade`. Все эффекты запекаются в банк проекта `.gachi` v1.
+* **Производительность и воспроизводимость:** дисковый кэш Rubber Band (`cache/rb/`), FX (`cache/fx/`) и стемов (`cache/stems/`), проверка roundtrip (`--verify-roundtrip`), автотесты (`test_cli.py`) и пример полного ремикс-проекта ([`projects/sphere_mounts_1d/`](projects/sphere_mounts_1d/)).
+
+Подробнее о работе через CLI см. [Windows и Headless CLI](#windows-и-headless-cli-агентский-конвейер), [AGENT_CLI.md](AGENT_CLI.md) и [PROJECT_STATE.md](PROJECT_STATE.md).
+
+---
+
+## Настольный редактор (оригинал для GNOME)
+
 Настольный редактор ремиксов для GNOME на GTK 4 и libadwaita. Окно и таймлайн следуют светлому или тёмному оформлению системы. Запускается командой `./gachi-studio` из этой папки. При первом открытии загружается 16-секундный демопроект. Пробел запускает и останавливает воспроизведение.
 
 ![Демопроект в светлом окне Gachi Studio. Слева библиотека фраз, справа звуковая дорожка и клипы на таймлайне.](docs/screenshots/overview.png)
@@ -51,9 +67,35 @@ sudo pacman -S --needed python gtk4 libadwaita python-gobject python-cairo pytho
 
 ## Windows и Headless CLI (агентский конвейер)
 
-Движок и формат `.gachi` (v1) работают кроссплатформенно, включая Windows, без GTK 4 через CLI и декларативный JSON-аранжировщик с DSP-эффектами (`reverb`, `delay`, `filter`, `drive`, `compress`, `pan`, `preverb`, `riser`) и дисковым кэшированием Rubber Band / FX / стемов.
+Движок и формат `.gachi` (v1) работают кроссплатформенно, включая Windows, без GTK 4 — через CLI и декларативный JSON-аранжировщик.
 
-* Установка Python-зависимостей: `python -m venv .venv` и `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` (бинарник `ffmpeg` ставится через `imageio-ffmpeg`, `rubberband.exe` кладётся в `tools/rubberband/`).
-* Проверка окружения: `.\gachi-cli.cmd doctor`
-* Полное руководство по CLI и формату аранжировок: [AGENT_CLI.md](AGENT_CLI.md)
-* Текущее состояние проекта, результаты и превентивные заметки: [PROJECT_STATE.md](PROJECT_STATE.md)
+### Быстрый старт (Windows)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+* `ffmpeg` подтягивается автоматически через `imageio-ffmpeg` (или берётся из `PATH` / `GACHI_FFMPEG`).
+* Для time-stretch и pitch-shift положите нативный `rubberband.exe` (и `sndfile.dll`) в `tools/rubberband/` (или укажите `GACHI_RUBBERBAND` / `PATH`).
+* Проверка окружения и автотесты:
+
+```powershell
+.\gachi-cli.cmd doctor
+.\.venv\Scripts\python.exe test_cli.py -v
+```
+
+### Основные команды CLI
+
+```powershell
+.\gachi-cli.cmd analyze track.ogg --json work/track_analysis.json
+.\gachi-cli.cmd bank --dir samples/ --json work/bank.json
+.\gachi-cli.cmd build work/remix.json --out-gachi out/remix.gachi --out-ogg out/remix.ogg --timeline out/timeline.png --verify-roundtrip
+.\gachi-cli.cmd highlight out/remix.wav --slice 60.0:85.0 --out out/clip.mp3 --out out/clip.ogg
+```
+
+### Документация и примеры
+
+* Полное руководство по CLI, JSON-аранжировщику и DSP-эффектам: [AGENT_CLI.md](AGENT_CLI.md)
+* Состояние проекта, правила продюсирования и план развития: [PROJECT_STATE.md](PROJECT_STATE.md)
+* Пример полного воспроизводимого ремикс-конвейера: [`projects/sphere_mounts_1d/`](projects/sphere_mounts_1d/)
