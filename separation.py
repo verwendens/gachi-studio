@@ -1,4 +1,5 @@
 """Optional MDX-Net instrumental separation on the local CPU."""
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
@@ -10,7 +11,7 @@ import urllib.request
 import venv
 
 import numpy as np
-from audio import Asset, atomic_path, run
+from audio import Asset, atomic_path, fast_stem, run
 
 MODEL = 'UVR-MDX-NET-Inst_HQ_3.onnx'
 URL = 'https://huggingface.co/notabilia/uvr5-models/resolve/94440723d4f98c98e1b767f7a20786a99e651ca3/' + MODEL
@@ -50,7 +51,42 @@ def model_output(data, session, progress):
 
 
 def cache_dir():
-    return Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'gachi-studio'
+    if env_cache := os.environ.get('XDG_CACHE_HOME'):
+        return Path(env_cache) / 'gachi-studio'
+    if os.name == 'nt':
+        local_repo = Path(__file__).resolve().parent / 'cache'
+        if local_app := os.environ.get('LOCALAPPDATA'):
+            target = Path(local_app) / 'gachi-studio' / 'cache'
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                return target
+            except OSError:
+                return local_repo
+        return local_repo
+    return Path.home() / '.cache' / 'gachi-studio'
+
+
+@contextmanager
+def _file_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as lock:
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b'0')
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            from fcntl import flock, LOCK_EX
+            flock(lock, LOCK_EX)
+            yield
 
 
 def installed_model(directory):
@@ -70,16 +106,14 @@ def installed_model(directory):
     return path
 
 
-def neural_stem(asset, progress):
-    from fcntl import flock, LOCK_EX
+def neural_stem(asset, progress=lambda n: None):
     directory = cache_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / 'setup.lock').open('a') as lock:
-        flock(lock, LOCK_EX)
+    with _file_lock(directory / 'setup.lock'):
         python = sys.executable
         if not importlib.util.find_spec('onnxruntime'):
             env = directory / f'runtime-{sys.version_info.major}.{sys.version_info.minor}'
-            python = str(env / 'bin/python')
+            python = str(env / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
             if not (env / 'ready-v1').exists():
                 venv.EnvBuilder(with_pip=True, system_site_packages=True).create(env)
                 run([python, '-m', 'pip', '--disable-pip-version-check', 'install',
@@ -99,6 +133,25 @@ def neural_stem(asset, progress):
                     errors.seek(0)
                     raise ValueError(errors.read()[-1500:] or 'Ошибка разделения')
         return Asset('Минус · MDX-Net', np.load(out, allow_pickle=False))
+
+
+def cached_stem(asset, method='fast', cache_root=None, progress=lambda n: None):
+    """Compute or reuse a cached instrumental stem for an Asset."""
+    if method not in ('fast', 'neural'):
+        raise ValueError(f'Неизвестный метод выделения минуса: {method}')
+    root = Path(cache_root) if cache_root else (cache_dir() / 'stems')
+    root.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(method.encode() + b':' + asset.data.tobytes()).hexdigest()[:24]
+    cached_path = root / f'{method}-{digest}.npy'
+    label = 'Стереофильтр' if method == 'fast' else 'Минус · MDX-Net'
+    if cached_path.is_file():
+        progress(100)
+        return Asset(label, np.load(cached_path, allow_pickle=False))
+    stem = fast_stem(asset, progress) if method == 'fast' else neural_stem(asset, progress)
+    with atomic_path(cached_path) as tmp:
+        with tmp.open('wb') as f:
+            np.save(f, stem.data, allow_pickle=False)
+    return stem
 
 
 if __name__ == '__main__':

@@ -1,11 +1,13 @@
 """Audio assets, non-destructive arrangement, and the shared playback/export mixer."""
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import json
 import math
 import os
+import shutil
 import subprocess
 import uuid
 import wave
@@ -15,6 +17,40 @@ import numpy as np
 
 RATE = 44_100
 FADE = round(RATE * .008)
+_REPO_ROOT = Path(__file__).resolve().parent
+_TOOLS_DIR = _REPO_ROOT / 'tools'
+
+
+@lru_cache(maxsize=1)
+def find_ffmpeg():
+    if env := os.environ.get('GACHI_FFMPEG'):
+        return env
+    if found := shutil.which('ffmpeg'):
+        return found
+    name = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+    if _TOOLS_DIR.is_dir():
+        for match in _TOOLS_DIR.rglob(name):
+            if match.is_file():
+                return str(match)
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return 'ffmpeg'
+
+
+@lru_cache(maxsize=1)
+def find_rubberband():
+    if env := os.environ.get('GACHI_RUBBERBAND'):
+        return env
+    if found := shutil.which('rubberband'):
+        return found
+    name = 'rubberband.exe' if os.name == 'nt' else 'rubberband'
+    if _TOOLS_DIR.is_dir():
+        for match in _TOOLS_DIR.rglob(name):
+            if match.is_file():
+                return str(match)
+    return 'rubberband'
 
 
 def uid():
@@ -43,11 +79,38 @@ def write_wav(path, data):
 
 
 def decode(path):
-    raw = run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(path), '-map', '0:a:0',
+    raw = run([find_ffmpeg(), '-nostdin', '-v', 'error', '-i', str(path), '-map', '0:a:0',
                '-vn', '-ac', '2', '-ar', str(RATE), '-f', 'f32le', 'pipe:1'])
     if len(raw) < 8:
         raise ValueError(f'В файле нет аудио: {Path(path).name}')
     return np.frombuffer(raw, '<f4').reshape(-1, 2)
+
+
+def encode_wav(wav_path, out_path, bitrate='192k'):
+    out_path = Path(out_path)
+    ext = out_path.suffix.lower()
+    if ext == '.wav':
+        if Path(wav_path).resolve() != out_path.resolve():
+            shutil.copyfile(wav_path, out_path)
+        return
+    codec_args = {
+        '.ogg': ['-c:a', 'libvorbis', '-q:a', '6'],
+        '.opus': ['-c:a', 'libopus', '-b:a', bitrate],
+        '.mp3': ['-c:a', 'libmp3lame', '-b:a', bitrate],
+        '.flac': ['-c:a', 'flac'],
+        '.m4a': ['-c:a', 'aac', '-b:a', bitrate],
+    }.get(ext, [])
+    with atomic_path(out_path) as tmp:
+        # Preserve extension for ffmpeg container auto-detection via explicit format or temp suffix.
+        target = tmp.with_suffix(ext) if ext else tmp
+        try:
+            run([find_ffmpeg(), '-nostdin', '-v', 'error', '-y',
+                 '-i', str(wav_path), *codec_args, str(target)])
+            if target != tmp:
+                os.replace(target, tmp)
+        finally:
+            if target != tmp:
+                target.unlink(missing_ok=True)
 
 
 class Asset:
@@ -124,12 +187,12 @@ class Project:
             with TemporaryDirectory() as work:
                 inp, out = Path(work) / 'in.wav', Path(work) / 'out.wav'
                 write_wav(inp, source)
-                run(['rubberband', '-q', '-3', '-D', str(target / RATE),
+                run([find_rubberband(), '-q', '-3', '-D', str(target / RATE),
                      '-p', str(clip.pitch), str(inp), str(out)])
                 result = decode(out)[:target]
             if len(result) < target:
                 result = np.pad(result, ((0, target - len(result)), (0, 0)))
-            if len(self.cache) >= 48:
+            if len(self.cache) >= 512:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[key] = result
         return self.cache[key]
@@ -176,14 +239,46 @@ class Project:
         return out
 
     def export(self, path, progress=lambda value: None):
+        self.export_slice(path, 0., None, progress=progress)
+
+    def render_array(self, start_sec=0., end_sec=None, progress=lambda value: None):
         if not self.length:
             raise ValueError('Добавьте музыку или фразу')
+        start_f = max(0, min(self.length, frames(start_sec)))
+        end_f = self.length if end_sec is None else max(start_f, min(self.length, frames(end_sec)))
+        total = end_f - start_f
+        if total <= 0:
+            return np.zeros((0, 2), np.float32)
+        chunks = []
+        for pos in range(start_f, end_f, RATE):
+            size = min(RATE, end_f - pos)
+            chunks.append(self.mix(pos, size))
+            progress(int(100 * min(pos + size - start_f, total) / total))
+        return np.concatenate(chunks, axis=0)
+
+    def export_slice(self, path, start_sec=0., end_sec=None, progress=lambda value: None):
+        if not self.length:
+            raise ValueError('Добавьте музыку или фразу')
+        start_f = max(0, min(self.length, frames(start_sec)))
+        end_f = self.length if end_sec is None else max(start_f, min(self.length, frames(end_sec)))
+        total = max(1, end_f - start_f)
         with atomic_path(path) as tmp:
             with wave.open(str(tmp), 'wb') as out:
                 out.setparams((2, 2, RATE, 0, 'NONE', ''))
-                for start in range(0, self.length, RATE):
-                    out.writeframesraw(pcm(self.mix(start, min(RATE, self.length-start))))
-                    progress(int(100 * min(start + RATE, self.length) / self.length))
+                for pos in range(start_f, end_f, RATE):
+                    size = min(RATE, end_f - pos)
+                    out.writeframesraw(pcm(self.mix(pos, size)))
+                    progress(int(100 * min(pos + size - start_f, total) / total))
+
+    def export_audio(self, path, start_sec=0., end_sec=None, bitrate='192k', progress=lambda value: None):
+        path = Path(path)
+        if path.suffix.lower() == '.wav':
+            self.export_slice(path, start_sec, end_sec, progress=progress)
+            return
+        with TemporaryDirectory() as work:
+            tmp_wav = Path(work) / 'render.wav'
+            self.export_slice(tmp_wav, start_sec, end_sec, progress=progress)
+            encode_wav(tmp_wav, path, bitrate=bitrate)
 
     def save(self, path):
         manifest = dict(version=1, title=self.title, music_db=self.music_db, bpm=self.bpm,
@@ -230,6 +325,7 @@ class Project:
 @contextmanager
 def atomic_path(path):
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix='.' + path.name + '-', delete=False) as f:
         tmp = Path(f.name)
     try:
